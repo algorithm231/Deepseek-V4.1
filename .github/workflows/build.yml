@@ -42,15 +42,24 @@ jobs:
             --output-dir build \
             deepseek_esp32c3
 
-      - name: Create flash file
+      - name: Merge bootloader, partitions, and application
         run: |
           mkdir -p release
-          cp build/deepseek_esp32c3.ino.bin release/esp32c3-app.bin
-          cp build/deepseek_esp32c3.ino.bootloader.bin release/bootloader.bin
-          cp build/deepseek_esp32c3.ino.partitions.bin release/partitions.bin
+          ESPTOOL="$(find "$HOME/.arduino15/packages/esp32/tools/esptool_py" -name esptool.py -type f | head -n 1)"
+          test -n "$ESPTOOL"
+          python3 "$ESPTOOL" --chip esp32c3 merge_bin \
+            --flash_mode dio \
+            --flash_size 4MB \
+            --flash_freq 80m \
+            -o release/esp32c3-full.bin \
+            0x0 build/deepseek_esp32c3.ino.bootloader.bin \
+            0x8000 build/deepseek_esp32c3.ino.partitions.bin \
+            0xe000 "$HOME/.arduino15/packages/esp32/hardware/esp32/3.1.3/tools/partitions/boot_app0.bin" \
+            0x10000 build/deepseek_esp32c3.ino.bin
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: esp32c3-firmware
-          path: release/*.bin
+          name: esp32c3-full-firmware
+          path: release/esp32c3-full.bin
+          if-no-files-found: error
