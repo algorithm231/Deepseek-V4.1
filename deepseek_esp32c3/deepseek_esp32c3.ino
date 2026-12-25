@@ -30,7 +30,7 @@
 
 // ==================== 2. 用户配置 =======================
 const char* WIFI_SSID = "602";
-const char* WIFI_PASS = 13870961620";
+const char* WIFI_PASS = "13870961620";
 const char* API_KEY   = "sk-79da3af6305b49aaacf1fdc3bd24632a";
 
 const char* API_HOST  = "api.deepseek.com";
