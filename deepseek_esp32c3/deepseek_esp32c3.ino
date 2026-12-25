@@ -21,7 +21,7 @@
 #define PIN_CS  10
 #define PIN_BLK 3
 
-// 屏幕驱动/分辨率：按你实际买的屏改这里
+// 屏幕驱动/分辨率：按你实际买的屏修改
 #define USE_ST7789          // 若是 ST7735 屏，注释掉这行
 #define TFT_WIDTH  240      // ST7789 常见 240x240 / 240x320；ST7735 常见 128x160 / 128x128
 #define TFT_HEIGHT 240
@@ -45,6 +45,11 @@ static const size_t MAX_INPUT_LEN  = 800;
 static const uint32_t LINE_TIMEOUT = 30000;
 static const size_t DISP_BUF_MAX   = 1200;   // 屏幕只保留最近一段文本
 
+// 补全 Adafruit 库中缺失的颜色宏定义
+#ifndef ST77XX_DARKGREY
+  #define ST77XX_DARKGREY 0x7BEF
+#endif
+
 WebServer server(80);
 WiFiClientSecure tls;
 
@@ -61,11 +66,11 @@ unsigned long lastDrawMs = 0;
 
 // ---------- 屏幕初始化 ----------
 static void initDisplay() {
-    // 背光
+    // 背光控制
     pinMode(PIN_BLK, OUTPUT);
     digitalWrite(PIN_BLK, HIGH);   // 若背光低电平点亮，改成 LOW
 
-    // 自定义 SPI 引脚：SCK=4, MISO=-1, MOSI=6, CS=10
+    // 自定义硬件 SPI 引脚：SCK=4, MISO=-1, MOSI=6, CS=10
     SPI.begin(PIN_SCL, -1, PIN_SDA, PIN_CS);
 
 #ifdef USE_ST7789
@@ -100,13 +105,13 @@ static void drawScreen() {
     const int topY    = 15 + lineH;
 
     const int maxLines = (TFT_HEIGHT - topY) / lineH;
-    String lines[40];
+    String lines[24];   // 限制栈上数组大小，防止 C3 栈溢出
     int lineCount = 0;
     String curLine;
     int curW = 0;
 
     size_t i = 0;
-    while (i < dispBuf.length() && lineCount < 40) {
+    while (i < dispBuf.length() && lineCount < 24) {
         unsigned char c = (unsigned char)dispBuf[i];
         size_t charLen = 1;
         if      ((c & 0x80) == 0)    charLen = 1;
@@ -131,7 +136,7 @@ static void drawScreen() {
             curLine += ch; curW += w;
         }
     }
-    if (curLine.length() > 0 && lineCount < 40) lines[lineCount++] = curLine;
+    if (curLine.length() > 0 && lineCount < 24) lines[lineCount++] = curLine;
 
     int showFrom = (lineCount > maxLines) ? (lineCount - maxLines) : 0;
     for (int k = showFrom; k < lineCount; k++) {
@@ -159,7 +164,7 @@ static void maybeDraw() {
     }
 }
 
-// ---------- 网页 ----------
+// ---------- 网页（PROGMEM，不占 RAM） ----------
 const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -235,9 +240,9 @@ static void handleAsk() {
     server.send(200, "text/plain; charset=utf-8", "");
 
     if (!tls.connect(API_HOST, 443)) {
-        server.sendContent("[ERR] 连接 API 失败");
+        server.sendContent("[ERR] N API");
         server.sendContent("");
-        setStatus("连接失败");
+        setStatus("ERROR");
         return;
     }
 
@@ -263,12 +268,14 @@ static void handleAsk() {
     tls.print("Connection: close\r\n\r\n");
     tls.print(body);
 
+    // 跳过响应头
     while (true) {
         String line = readLine(tls, 512, 30000);
         if (line.length() == 0) break;
         if (!tls.connected() && !tls.available()) break;
     }
 
+    // 读取 SSE 流
     while (tls.connected() || tls.available()) {
         String line = readLine(tls, MAX_LINE_LEN, LINE_TIMEOUT);
         if (line.length() == 0) {
@@ -305,7 +312,7 @@ void setup() {
     delay(1000);
 
     initDisplay();
-    setStatus("WiFi 连接中...");
+    setStatus("WiFi...");
 
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);
