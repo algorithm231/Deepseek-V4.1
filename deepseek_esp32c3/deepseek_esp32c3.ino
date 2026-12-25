@@ -23,29 +23,28 @@
 
 // 屏幕驱动/分辨率：按你实际买的屏修改
 #define USE_ST7789          // 若是 ST7735 屏，注释掉这行
-#define TFT_WIDTH  240      // ST7789 常见 240x240 / 240x320；ST7735 常见 128x160 / 128x128
+#define TFT_WIDTH  240
 #define TFT_HEIGHT 240
-#define TFT_ROTATION 2      // 方向 0~3
+#define TFT_ROTATION 2
 // ========================================================
 
 // ==================== 2. 用户配置 =======================
 const char* WIFI_SSID = "602";
-const char* WIFI_PASS = "13870961620";
+const char* WIFI_PASS = 13870961620";
 const char* API_KEY   = "sk-79da3af6305b49aaacf1fdc3bd24632a";
 
 const char* API_HOST  = "api.deepseek.com";
 const char* API_PATH  = "/chat/completions";
 const char* MODEL     = "deepseek-flash";
-const int   MAX_TOKENS = 1024;
+const int   MAX_TOKENS = 2048;   // 流式不占完整回复内存，可调大防截断
 const char* MDNS_NAME = "esp32c3";
 // ========================================================
 
 static const size_t MAX_LINE_LEN   = 2048;
 static const size_t MAX_INPUT_LEN  = 800;
 static const uint32_t LINE_TIMEOUT = 30000;
-static const size_t DISP_BUF_MAX   = 1200;   // 屏幕只保留最近一段文本
+static const size_t DISP_BUF_MAX   = 2400;
 
-// 补全 Adafruit 库中缺失的颜色宏定义
 #ifndef ST77XX_DARKGREY
   #define ST77XX_DARKGREY 0x7BEF
 #endif
@@ -66,17 +65,15 @@ unsigned long lastDrawMs = 0;
 
 // ---------- 屏幕初始化 ----------
 static void initDisplay() {
-    // 背光控制
     pinMode(PIN_BLK, OUTPUT);
-    digitalWrite(PIN_BLK, HIGH);   // 若背光低电平点亮，改成 LOW
+    digitalWrite(PIN_BLK, HIGH);   // 背光不亮就改 LOW
 
-    // 自定义硬件 SPI 引脚：SCK=4, MISO=-1, MOSI=6, CS=10
     SPI.begin(PIN_SCL, -1, PIN_SDA, PIN_CS);
 
 #ifdef USE_ST7789
     tft.init(TFT_WIDTH, TFT_HEIGHT);
 #else
-    tft.initR(INITR_BLACKTAB);     // ST7735 按实际屏改 INITR_GREENTAB / INITR_REDTAB 等
+    tft.initR(INITR_BLACKTAB);
 #endif
     tft.setRotation(TFT_ROTATION);
     tft.fillScreen(ST77XX_BLACK);
@@ -86,10 +83,12 @@ static void initDisplay() {
     u8g2fonts.setFontDirection(0);
     u8g2fonts.setForegroundColor(ST77XX_WHITE);
     u8g2fonts.setBackgroundColor(ST77XX_BLACK);
-    u8g2fonts.setFont(u8g2_font_wqy12_t_chinese1);  // 12px 中文
+
+    // 关键：换完整 GB2312 常用字库，避免缺字乱码
+    u8g2fonts.setFont(u8g2_font_wqy12_t_gb2312);
 }
 
-// ---------- 绘制屏幕：状态栏 + 正文 ----------
+// ---------- 零堆分配绘制 ----------
 static void drawScreen() {
     tft.fillScreen(ST77XX_BLACK);
 
@@ -104,51 +103,86 @@ static void drawScreen() {
     const int lineH   = 14;
     const int topY    = 15 + lineH;
 
-    const int maxLines = (TFT_HEIGHT - topY) / lineH;
-    String lines[24];   // 限制栈上数组大小，防止 C3 栈溢出
-    int lineCount = 0;
-    String curLine;
-    int curW = 0;
+    int maxLines = (TFT_HEIGHT - topY) / lineH;
+    if (maxLines < 1) maxLines = 1;
+    if (maxLines > 20) maxLines = 20;
 
-    size_t i = 0;
-    while (i < dispBuf.length() && lineCount < 24) {
-        unsigned char c = (unsigned char)dispBuf[i];
-        size_t charLen = 1;
+    struct LineSpan { int start; int len; };
+    LineSpan ring[20];
+    int ringCount = 0;
+    int ringPos = 0;
+
+    const char* s = dispBuf.c_str();
+    int n = dispBuf.length();
+    int i = 0;
+    int lineStart = 0;
+    int lineW = 0;
+
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        int charLen = 1;
         if      ((c & 0x80) == 0)    charLen = 1;
         else if ((c & 0xE0) == 0xC0) charLen = 2;
         else if ((c & 0xF0) == 0xE0) charLen = 3;
         else if ((c & 0xF8) == 0xF0) charLen = 4;
-        if (i + charLen > dispBuf.length()) break;
+        if (i + charLen > n) break;
 
-        String ch = dispBuf.substring(i, i + charLen);
-        i += charLen;
-
-        if (ch == "\n") {
-            lines[lineCount++] = curLine;
-            curLine = ""; curW = 0;
+        if (c == '\n') {
+            ring[ringPos] = { lineStart, i - lineStart };
+            ringPos = (ringPos + 1) % maxLines;
+            if (ringCount < maxLines) ringCount++;
+            i += charLen;
+            lineStart = i;
+            lineW = 0;
             continue;
         }
-        int w = u8g2fonts.getUTF8Width(ch.c_str());
-        if (curW + w > maxW && curLine.length() > 0) {
-            lines[lineCount++] = curLine;
-            curLine = ch; curW = w;
-        } else {
-            curLine += ch; curW += w;
-        }
-    }
-    if (curLine.length() > 0 && lineCount < 24) lines[lineCount++] = curLine;
 
-    int showFrom = (lineCount > maxLines) ? (lineCount - maxLines) : 0;
-    for (int k = showFrom; k < lineCount; k++) {
-        int y = topY + (k - showFrom) * lineH;
-        u8g2fonts.drawUTF8(marginX, y, lines[k].c_str());
+        char utf8[5] = {0};
+        memcpy(utf8, s + i, charLen);
+        int w = u8g2fonts.getUTF8Width(utf8);
+
+        if (lineW + w > maxW && i > lineStart) {
+            ring[ringPos] = { lineStart, i - lineStart };
+            ringPos = (ringPos + 1) % maxLines;
+            if (ringCount < maxLines) ringCount++;
+            lineStart = i;
+            lineW = 0;
+        }
+        lineW += w;
+        i += charLen;
+    }
+
+    if (i > lineStart) {
+        ring[ringPos] = { lineStart, i - lineStart };
+        ringPos = (ringPos + 1) % maxLines;
+        if (ringCount < maxLines) ringCount++;
+    }
+
+    int startIdx = (ringCount < maxLines) ? 0 : ringPos;
+    for (int k = 0; k < ringCount; k++) {
+        int idx = (startIdx + k) % maxLines;
+        int len = ring[idx].len;
+        if (len > 120) len = 120;
+
+        char buf[128];
+        memcpy(buf, s + ring[idx].start, len);
+        buf[len] = '\0';
+
+        u8g2fonts.drawUTF8(marginX, topY + k * lineH, buf);
     }
 }
 
 static void appendDisplay(const String& text) {
     dispBuf += text;
-    if (dispBuf.length() > DISP_BUF_MAX)
-        dispBuf = dispBuf.substring(dispBuf.length() - DISP_BUF_MAX);
+    if (dispBuf.length() > DISP_BUF_MAX) {
+        int cut = dispBuf.length() - DISP_BUF_MAX;
+        // 对齐到 UTF-8 起始字节，避免切断半个汉字
+        while (cut < (int)dispBuf.length() &&
+               ((unsigned char)dispBuf[cut] & 0xC0) == 0x80) {
+            cut++;
+        }
+        dispBuf.remove(0, cut);
+    }
 }
 
 static void setStatus(const String& s) {
@@ -164,7 +198,7 @@ static void maybeDraw() {
     }
 }
 
-// ---------- 网页（PROGMEM，不占 RAM） ----------
+// ---------- 网页 ----------
 const char INDEX_HTML[] PROGMEM = R"HTML(<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -205,7 +239,8 @@ async function ask(){
 
 // ---------- 逐行读取 ----------
 static String readLine(WiFiClientSecure& c, size_t maxLen, uint32_t timeoutMs) {
-    String line; line.reserve(128);
+    String line;
+    line.reserve(128);
     uint32_t t0 = millis();
     while (millis() - t0 < timeoutMs) {
         bool got = false;
@@ -240,9 +275,9 @@ static void handleAsk() {
     server.send(200, "text/plain; charset=utf-8", "");
 
     if (!tls.connect(API_HOST, 443)) {
-        server.sendContent("[ERR] N API");
+        server.sendContent("[ERR] 连接 API 失败");
         server.sendContent("");
-        setStatus("ERROR");
+        setStatus("连接失败");
         return;
     }
 
@@ -268,14 +303,12 @@ static void handleAsk() {
     tls.print("Connection: close\r\n\r\n");
     tls.print(body);
 
-    // 跳过响应头
     while (true) {
         String line = readLine(tls, 512, 30000);
         if (line.length() == 0) break;
         if (!tls.connected() && !tls.available()) break;
     }
 
-    // 读取 SSE 流
     while (tls.connected() || tls.available()) {
         String line = readLine(tls, MAX_LINE_LEN, LINE_TIMEOUT);
         if (line.length() == 0) {
@@ -306,13 +339,12 @@ static void handleAsk() {
     drawScreen();
 }
 
-// ---------- setup / loop ----------
 void setup() {
     Serial.begin(115200);
     delay(1000);
 
     initDisplay();
-    setStatus("WiFi...");
+    setStatus("WiFi 连接中...");
 
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);
