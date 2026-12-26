@@ -37,7 +37,7 @@ jobs:
       - name: Compile for ESP32-C3
         run: |
           arduino-cli compile \
-            --fqbn "esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=huge_app,FlashMode=dio" \
+            --fqbn "esp32:esp32:esp32c3:FlashSize=4M,PartitionScheme=huge_app,FlashMode=dio,CDCOnBoot=cdc,USBMode=hwcdc" \
             --warnings all \
             --output-dir build \
             deepseek_esp32c3
